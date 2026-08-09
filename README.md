@@ -46,4 +46,5 @@ Graphcraft 是一个离线优先的鸿蒙绘图/图表应用,把 draw.io(v31.1.5
 
 ## 相关文档
 
-- [DRAWIO_CUSTOMIZATION_GUIDE.md](DRAWIO_CUSTOMIZATION_GUIDE.md) — draw.io 定制化升级迁移指南
+- [MODIFICATIONS.md](MODIFICATIONS.md) — 修改说明(面向读者,概览本项目对 draw.io 的改动)
+- [DRAWIO_CUSTOMIZATION_GUIDE.md](DRAWIO_CUSTOMIZATION_GUIDE.md) — 定制化升级迁移指南(面向开发者,升级 draw.io 时逐项重做)
