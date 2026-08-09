@@ -1,0 +1,42 @@
+# draw.io upstream source snapshots (can be re-fetched from GitHub)
+drawio-src/
+drawio-official/
+
+# HarmonyOS build artifacts
+app/.hvigor/
+app/oh_modules/
+app/.idea/
+app/build/
+app/entry/build/
+app/entry/.cxx/
+app/entry/oh_modules/
+*.hap
+*.app
+.hvigor/
+oh_modules/
+
+# Local scratch / tooling files (never part of the app)
+.reasonix/
+/1.sh
+/opencode.json
+/reasonix.toml
+/oh1.png
+/shortcut.png
+/shortcuts.svg
+
+# 看图工具会话(存了截图,不入库)
+.see-sessions/
+
+# 签名材料(私钥,不入库)
+app/keystore/
+
+# 本地开发工具(含 API key,不入库)
+see.js
+see.sh
+see-img.ps1
+
+# 签名配置(含加密密码,本地保留)
+app/build-profile.json5
+
+# 备份文件
+*.bak

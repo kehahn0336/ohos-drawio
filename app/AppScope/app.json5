@@ -1,0 +1,11 @@
+﻿{
+  "app": {
+    "bundleName": "com.hanqiang.hmdrawio",
+    "vendor": "hanqiang",
+    "versionCode": 3101005,
+    "versionName": "31.1.5",
+    "icon": "$media:icon",
+    "label": "$string:app_name"
+  }
+}
+

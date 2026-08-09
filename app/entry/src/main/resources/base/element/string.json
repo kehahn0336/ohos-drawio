@@ -1,0 +1,36 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "module description"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "description"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Graphcraft"
+    },
+    {
+      "name": "perm_download_reason",
+      "value": "用于在下载目录中打开和保存绘图文件"
+    },
+    {
+      "name": "perm_documents_reason",
+      "value": "用于在文档目录中打开和保存绘图文件"
+    },
+    {
+      "name": "perm_desktop_reason",
+      "value": "用于在桌面目录中打开和保存绘图文件"
+    },
+    {
+      "name": "perm_pasteboard_reason",
+      "value": "用于复制和粘贴绘图内容"
+    },
+    {
+      "name": "perm_persist_reason",
+      "value": "用于持久访问最近打开的文件"
+    }
+  ]
+}
