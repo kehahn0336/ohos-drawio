@@ -175,11 +175,18 @@ export default class EntryAbility extends UIAbility {
   // Applies the window orientation:
   //   - plain phone: always landscape, still rotatable
   //     (USER_ROTATION_LANDSCAPE — diagram editing is a wide-screen activity).
-  //   - EVERY foldable (双折叠 book-fold / 三折叠 tri-fold / 阔折叠 wide-fold /
-  //     flip-fold): landscape whenever the device is on its SINGLE
-  //     phone-ratio screen (any folded state); the moment it unfolds, release
-  //     the lock and follow the system default — an explicit landscape comes
-  //     up upside-down (180°) on expanded foldable screens.
+  //   - book-fold / tri-fold / wide-fold (双/三/阔折叠): landscape on the
+  //     folded phone-ratio screen (absolute LANDSCAPE — the outer screen is
+  //     system-locked to portrait otherwise). When UNFOLDED each form has its
+  //     own recovery: book-fold bounces PORTRAIT->UNSPECIFIED (a single
+  //     UNSPECIFIED keeps the folded direction); tri-fold uses AUTO_ROTATION
+  //     (follows the sensor when unlocked / the lock direction when locked;
+  //     absolute values are upside-down or 90°-off on the triple screen);
+  //     wide-fold takes plain UNSPECIFIED (system decides) which is
+  //     right-side-up on the wide screen.
+  //   - flip-fold (小折叠): landscape on the folded phone-ratio screen, but
+  //     follow the system default when unfolded (tall 21:9 inner screen
+  //     landscape is too short).
   //   - pc / tablet: system default always.
   private applyOrientation(status: display.FoldStatus): void {
     const w: window.Window | undefined = AppStorage.get<window.Window>('windowClass');
@@ -196,21 +203,52 @@ export default class EntryAbility extends UIAbility {
     if (this.deviceForm === 'phone') {
       setOri(window.Orientation.USER_ROTATION_LANDSCAPE);
     } else if (this.deviceForm === 'book-fold' || this.deviceForm === 'tri-fold' ||
-      this.deviceForm === 'wide-fold' || this.deviceForm === 'flip-fold') {
+      this.deviceForm === 'wide-fold') {
+      // Unfolded = any expanded screen. The SDK enum only names 1 (EXPANDED)
+      // and 11 (EXPANDED_WITH_SECOND_EXPANDED), but devices also report the
+      // two-screen states as 13/14 — those are "unfolded" too and must keep
+      // the natural system direction, not be forced sideways like the folded
+      // phone-ratio screen. Compare numerically on purpose.
+      const s: number = status as number;
+      const unfolded: boolean = s === 1 || s === 11 || s === 13 || s === 14;
+      if (!unfolded) {
+        setOri(window.Orientation.LANDSCAPE);
+      } else {
+        if (this.deviceForm === 'book-fold') {
+          // Book fold: bounce through PORTRAIT so the system drops the folded
+          // screen's landscape state, then release to UNSPECIFIED — a single
+          // UNSPECIFIED call keeps the folded direction (verified on the
+          // book fold).
+          if (w !== undefined) {
+            w.setPreferredOrientation(window.Orientation.PORTRAIT).then((): Promise<void> => {
+              return w.setPreferredOrientation(window.Orientation.UNSPECIFIED);
+            }).catch((e: BusinessError) => {
+              hilog.warn(DOMAIN, 'testTag', 'orientation refresh failed: %{public}s', JSON.stringify(e));
+            });
+            hilog.info(DOMAIN, 'testTag',
+              'orientation form=book-fold unfolded, refresh via PORTRAIT->UNSPECIFIED');
+          }
+        } else if (this.deviceForm === 'tri-fold') {
+          // tri-fold unfolded: follow the system/sensor direction. Absolute
+          // values are wrong here — LANDSCAPE(2) shows up upside-down on the
+          // triple screen and PORTRAIT_INVERTED spins the whole page 90°.
+          // AUTO_ROTATION follows the sensor when unlocked (the wide triple
+          // screen's natural direction, verified right-side-up) and the
+          // rotation-lock direction when locked, which is exactly the
+          // "follow sensor / follow lock" behaviour wanted.
+          setOri(window.Orientation.AUTO_ROTATION);
+        } else {
+          // wide-fold: the plain UNSPECIFIED (system decides) is the natural
+          // right-side-up direction on the wide screen.
+          setOri(window.Orientation.UNSPECIFIED);
+        }
+      }
+    } else if (this.deviceForm === 'flip-fold') {
       const unfolded: boolean = status === display.FoldStatus.FOLD_STATUS_EXPANDED ||
         status === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED;
       if (!unfolded) {
-        // Single (folded, phone-ratio) screen: FORCE landscape with the
-        // absolute LANDSCAPE — USER_ROTATION_LANDSCAPE merely follows the
-        // user rotation setting, and the folded outer screen is system-locked
-        // to portrait, so it would never turn sideways.
         setOri(window.Orientation.LANDSCAPE);
       } else {
-        // Unfolded: release the landscape lock and return to the system
-        // default. UNSPECIFIED (not AUTO_ROTATION) is the true "system
-        // decides" mode — AUTO_ROTATION merely follows the rotation lock,
-        // which stays ON after a forced landscape and would keep the screen
-        // sideways.
         setOri(window.Orientation.UNSPECIFIED);
       }
     } else {
@@ -249,9 +287,20 @@ export default class EntryAbility extends UIAbility {
     try {
       display.on('foldDisplayModeChange', (mode: display.FoldDisplayMode) => {
         hilog.info(DOMAIN, 'testTag', 'foldDisplayModeChange: %{public}d', mode);
-        let status: display.FoldStatus = display.FoldStatus.FOLD_STATUS_FOLDED;
-        if (mode === display.FoldDisplayMode.FOLD_DISPLAY_MODE_FULL) {
-          status = display.FoldStatus.FOLD_STATUS_EXPANDED;
+        // The display mode alone is NOT a reliable fold-state signal — the
+        // tri-fold reports mode 5 when fully expanded (FULL=1 is only the
+        // plain book-fold). Always read the authoritative fold status; fall
+        // back to the crude mode mapping only if the read fails.
+        let status: display.FoldStatus = display.FoldStatus.FOLD_STATUS_UNKNOWN;
+        try {
+          status = display.getFoldStatus();
+        } catch (e) {
+          status = mode === display.FoldDisplayMode.FOLD_DISPLAY_MODE_FULL ?
+            display.FoldStatus.FOLD_STATUS_EXPANDED : display.FoldStatus.FOLD_STATUS_FOLDED;
+        }
+        if (status === display.FoldStatus.FOLD_STATUS_UNKNOWN) {
+          status = mode === display.FoldDisplayMode.FOLD_DISPLAY_MODE_FULL ?
+            display.FoldStatus.FOLD_STATUS_EXPANDED : display.FoldStatus.FOLD_STATUS_FOLDED;
         }
         AppStorage.setOrCreate<number>('foldStatus', status);
         this.scheduleOrientation(status);

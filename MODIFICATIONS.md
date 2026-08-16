@@ -32,10 +32,16 @@
   - `book-fold`(双折叠,单铰链)/ `flip-fold`(小折叠,单铰链 + 展开细长 21:9)/ `tri-fold`(三折叠,双铰链)/ `wide-fold`(阔折叠,`deviceType='widefold'`)
 - **方向策略**(手机类全部沉浸式:隐藏状态栏/导航栏):
   - 直板手机:`USER_ROTATION_LANDSCAPE` —— 恒定横屏(绘图是横屏活动),可旋转;
-  - **所有折叠屏一律**:单屏(未展开 / 折叠态,手机比例)→ `LANDSCAPE`(绝对横屏;**不能用 `USER_ROTATION_LANDSCAPE`,外屏被系统锁竖屏时它不生效**);展开 → `UNSPECIFIED`(系统默认;**不用 `AUTO_ROTATION`,会被系统旋转锁卡住不恢复**);
-  - 展开屏上用绝对横屏会 180° 倒置(系统在展开屏上旋转方向错误),所以展开必须交还系统默认。
+  - **折叠屏单屏**(未展开 / 折叠态,手机比例)→ `LANDSCAPE`(绝对横屏;**不能用 `USER_ROTATION_LANDSCAPE`,外屏被系统锁竖屏时它不生效**);
+  - **折叠屏展开**(各形态独立):
+    - 双折叠 → `PORTRAIT`→`UNSPECIFIED` 双跳刷新(一次 `UNSPECIFIED` 会保留折叠方向,必须强制刷新一次);
+    - 三折叠 → `AUTO_ROTATION`(未锁跟随传感器方向,展开大屏自然正向;**绝对方向在展开屏上会 180° 倒置或偏转 90°**;锁定跟随锁方向);
+    - 阔折叠 → `UNSPECIFIED`(系统决定即正向);
+    - 小折叠 → 展开交还 `UNSPECIFIED`(展开屏 21:9 细长,横屏太矮)。
+  - 展开事件用 `getFoldStatus()` 取权威状态——**不能信 `foldDisplayModeChange` 的 mode 值**:三折叠全展开报 `mode=5`(非 `FULL=1`),直接当折叠会把展开屏钉死在横屏。
 - **折叠联动**:
-  - 监听 `foldStatusChange`(book/tri)与 **`foldDisplayModeChange`**(阔折叠只走显示模式事件:`FULL`=展开,`MAIN/SUB`=单屏);
+  - 监听 `foldStatusChange`(book/tri)与 `foldDisplayModeChange`(阔折叠只走显示模式事件);
+  - 展开判定含数值状态 `1 / 11 / 13 / 14`(SDK 枚举只有 1/11;**13/14 双屏态也是展开**,否则双屏被强制横屏、锁定时"切不动、始终横着");
   - 方向切换**延迟 700ms** 应用(折叠动画中途立即设置会让画面反向闪一帧);
   - 折叠/展开改变窗口尺寸后,页面自动重新测量菜单栏高度(拖拽条跟随);`--ohos-title-pad` 在手机类设备注入 0px(无 PC 三键,消除 140px 空档)。
 
