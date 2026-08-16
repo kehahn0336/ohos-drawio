@@ -33,6 +33,8 @@ const DIR_PERMISSIONS: Array<Permissions> = [
 ];
 
 export default class EntryAbility extends UIAbility {
+  private deviceForm: string = 'phone';
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     try {
       webview.WebviewController.customizeSchemes([
@@ -100,9 +102,163 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  // Identifies the device form factor. Foldables all report deviceType
+  // 'phone', so we distinguish them by the fold APIs:
+  //   - display.isFoldable()          : foldable vs plain phone
+  //   - getFoldStatus() >= 11 (dual-axis combo states, e.g. 11/12/21/22) :
+  //     tri-fold devices with two hinges
+  //   - creaseRects.length            : number of creases (2 => tri-fold)
+  //   - expanded aspect ratio         : book-style (阔折叠, ~1:1) vs flip-style
+  //     (小折叠, tall ~2.3:1)
+  private detectDeviceForm(): string {
+    const t: string = deviceInfo.deviceType;
+    if (t === '2in1') {
+      return 'pc';
+    }
+    if (t === 'tablet') {
+      return 'tablet';
+    }
+    // 阔折叠 (Pura X Max / wide-format foldables) report deviceType
+    // 'widefold' — a wide-aspect screen that is naturally landscape; it never
+    // locks an orientation (system default everywhere, incl. folded), unlike
+    // the phone-style book/tri folds which force landscape only while folded.
+    if (t === 'widefold') {
+      return 'wide-fold';
+    }
+    try {
+      if (!display.isFoldable()) {
+        return 'phone';
+      }
+      const status: display.FoldStatus = display.getFoldStatus();
+      let axes: number = 1;
+      try {
+        const crease = display.getCurrentFoldCreaseRegion();
+        if (crease.creaseRects.length > 1) {
+          axes = 2;
+        }
+      } catch (e) {
+        // keep single-axis guess
+      }
+      if (axes === 2 || status >= display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED) {
+        return 'tri-fold';
+      }
+      // Single-axis foldable: book-style (阔折叠) has a near-square inner
+      // screen, flip-style (小折叠) is tall and narrow.
+      const d = display.getDefaultDisplaySync();
+      const w: number = Math.max(d.width, d.height);
+      const h: number = Math.min(d.width, d.height);
+      const ratio: number = w / h;
+      hilog.info(DOMAIN, 'testTag', 'foldable size=%{public}dx%{public}d ratio=%{public}s', w, h, ratio.toFixed(2));
+      return ratio > 2.0 ? 'flip-fold' : 'book-fold';
+    } catch (e) {
+      hilog.warn(DOMAIN, 'testTag', 'detectDeviceForm failed: %{public}s', JSON.stringify(e));
+      return 'phone';
+    }
+  }
+
+  private orientationTimer: number = -1;
+
+  // Defers the orientation change until the fold/unfold transition has
+  // settled. Applying it immediately (mid-animation) makes the system map the
+  // request onto the in-between screen state and the picture flashes
+  // 180°-upside-down for a frame (seen on the wide fold).
+  private scheduleOrientation(status: display.FoldStatus): void {
+    if (this.orientationTimer >= 0) {
+      clearTimeout(this.orientationTimer);
+    }
+    this.orientationTimer = setTimeout(() => {
+      this.orientationTimer = -1;
+      this.applyOrientation(status);
+    }, 700);
+  }
+
+  // Applies the window orientation:
+  //   - plain phone: always landscape, still rotatable
+  //     (USER_ROTATION_LANDSCAPE — diagram editing is a wide-screen activity).
+  //   - EVERY foldable (双折叠 book-fold / 三折叠 tri-fold / 阔折叠 wide-fold /
+  //     flip-fold): landscape whenever the device is on its SINGLE
+  //     phone-ratio screen (any folded state); the moment it unfolds, release
+  //     the lock and follow the system default — an explicit landscape comes
+  //     up upside-down (180°) on expanded foldable screens.
+  //   - pc / tablet: system default always.
+  private applyOrientation(status: display.FoldStatus): void {
+    const w: window.Window | undefined = AppStorage.get<window.Window>('windowClass');
+    const setOri = (ori: window.Orientation): void => {
+      if (w === undefined) {
+        return;
+      }
+      w.setPreferredOrientation(ori).catch((e: BusinessError) => {
+        hilog.warn(DOMAIN, 'testTag', 'setPreferredOrientation failed: %{public}s', JSON.stringify(e));
+      });
+      hilog.info(DOMAIN, 'testTag', 'orientation form=%{public}s status=%{public}d ori=%{public}d',
+        this.deviceForm, status, ori);
+    };
+    if (this.deviceForm === 'phone') {
+      setOri(window.Orientation.USER_ROTATION_LANDSCAPE);
+    } else if (this.deviceForm === 'book-fold' || this.deviceForm === 'tri-fold' ||
+      this.deviceForm === 'wide-fold' || this.deviceForm === 'flip-fold') {
+      const unfolded: boolean = status === display.FoldStatus.FOLD_STATUS_EXPANDED ||
+        status === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED;
+      if (!unfolded) {
+        // Single (folded, phone-ratio) screen: FORCE landscape with the
+        // absolute LANDSCAPE — USER_ROTATION_LANDSCAPE merely follows the
+        // user rotation setting, and the folded outer screen is system-locked
+        // to portrait, so it would never turn sideways.
+        setOri(window.Orientation.LANDSCAPE);
+      } else {
+        // Unfolded: release the landscape lock and return to the system
+        // default. UNSPECIFIED (not AUTO_ROTATION) is the true "system
+        // decides" mode — AUTO_ROTATION merely follows the rotation lock,
+        // which stays ON after a forced landscape and would keep the screen
+        // sideways.
+        setOri(window.Orientation.UNSPECIFIED);
+      }
+    } else {
+      hilog.info(DOMAIN, 'testTag', 'orientation form=%{public}s system default (status=%{public}d)',
+        this.deviceForm, status);
+    }
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     // Main window is created, set main page for this ability
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
+
+    const form: string = this.detectDeviceForm();
+    this.deviceForm = form;
+    AppStorage.setOrCreate<string>('deviceForm', form);
+    hilog.info(DOMAIN, 'testTag', 'device form: %{public}s', form);
+
+    try {
+      display.on('foldStatusChange', (s: display.FoldStatus) => {
+        hilog.info(DOMAIN, 'testTag', 'foldStatusChange: %{public}d', s);
+        // Let the page re-measure the menu bar (drag-bar height) when the
+        // fold state changes the window size (fold/unfold transitions).
+        AppStorage.setOrCreate<number>('foldStatus', s);
+        // Re-apply the orientation for the new fold state (foldables only):
+        // unfolded screens follow the system; the folded phone-ratio screen
+        // is forced landscape. Deferred until the transition settles so the
+        // picture does not flash upside-down mid-animation.
+        this.scheduleOrientation(s);
+      });
+    } catch (e) {
+      hilog.warn(DOMAIN, 'testTag', 'foldStatusChange listen failed: %{public}s', JSON.stringify(e));
+    }
+    // Wide/宽折 foldables may report fold transitions through the display
+    // mode (FULL = unfolded, MAIN/SUB = single phone-ratio screen) instead of
+    // the fold-status event, so drive the same orientation logic from here.
+    try {
+      display.on('foldDisplayModeChange', (mode: display.FoldDisplayMode) => {
+        hilog.info(DOMAIN, 'testTag', 'foldDisplayModeChange: %{public}d', mode);
+        let status: display.FoldStatus = display.FoldStatus.FOLD_STATUS_FOLDED;
+        if (mode === display.FoldDisplayMode.FOLD_DISPLAY_MODE_FULL) {
+          status = display.FoldStatus.FOLD_STATUS_EXPANDED;
+        }
+        AppStorage.setOrCreate<number>('foldStatus', status);
+        this.scheduleOrientation(status);
+      });
+    } catch (e) {
+      hilog.warn(DOMAIN, 'testTag', 'foldDisplayModeChange listen failed: %{public}s', JSON.stringify(e));
+    }
 
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
@@ -117,7 +273,25 @@ export default class EntryAbility extends UIAbility {
         // PC-style immersive for both 2in1 and tablet: hide the window
         // decoration so the content fills the window; the three window buttons
         // are tracked so the draw.io menu bar can avoid them.
-        if (deviceInfo.deviceType === '2in1' || deviceInfo.deviceType === 'tablet') {
+        // Phone (incl. foldables, whose deviceType is 'phone'): immersive —
+        // hide the status/navigation bars so the canvas fills the screen.
+        // Orientation is applied per form + current fold state (see
+        // applyOrientation): foldables adapt live to fold/unfold transitions.
+        if (deviceInfo.deviceType === 'phone') {
+          const mainWindow: window.Window = windowStage.getMainWindowSync();
+          AppStorage.setOrCreate<window.Window>('windowClass', mainWindow);
+          mainWindow.setWindowLayoutFullScreen(true);
+          mainWindow.setWindowSystemBarEnable([]);
+          let status: display.FoldStatus = display.FoldStatus.FOLD_STATUS_EXPANDED;
+          try {
+            if (this.deviceForm !== 'phone') {
+              status = display.getFoldStatus();
+            }
+          } catch (e) {
+            hilog.warn(DOMAIN, 'testTag', 'getFoldStatus failed: %{public}s', JSON.stringify(e));
+          }
+          this.applyOrientation(status);
+        } else if (deviceInfo.deviceType === '2in1' || deviceInfo.deviceType === 'tablet') {
           const mainWindow: window.Window = windowStage.getMainWindowSync();
           AppStorage.setOrCreate<window.Window>('windowClass', mainWindow);
           if (deviceInfo.deviceType === 'tablet') {
@@ -169,6 +343,11 @@ export default class EntryAbility extends UIAbility {
   onWindowStageDestroy(): void {
     // Main window is destroyed, release UI related resources
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
+    try {
+      display.off('foldStatusChange');
+    } catch (e) {
+      // ignore
+    }
   }
 
   onForeground(): void {

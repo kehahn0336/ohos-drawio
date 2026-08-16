@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Copyright (c) 2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,7 +16,7 @@
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
 import { picker, fileIo as fs, Environment, fileShare } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
@@ -118,6 +118,11 @@ struct Index {
   // Uri of a file opened from the file manager ("open with"); EntryAbility sets
   // it, we load it into draw.io once the app is ready.
   @StorageLink('externalOpenUri') @Watch('onExternalOpenUri') externalOpenUri: string = '';
+  // Fold status of foldable devices (see EntryAbility); on fold/unfold the
+  // window resizes and the menu bar (hence the drag-bar height) must be
+  // re-measured.
+  @StorageLink('foldStatus') @Watch('onFoldStatusChange') foldStatus: number = 0;
+  @StorageLink('deviceForm') deviceForm: string = 'phone';
   // Drag layer height in vp, matched to draw.io's menu bar height so the
   // window-drag area does not cover the toolbar below the menu bar.
   @State dragBarHeight: number = 16;
@@ -416,6 +421,33 @@ struct Index {
     // grapheditor.css and persists through draw.io's DOM rebuilds.
   }
 
+  // Phones/foldables have no PC-style window keys, so the fixed 140px
+  // reservation in grapheditor.css (--ohos-title-pad) would leave a dead gap on
+  // the right of the menubar. Override it to 0px on those devices. 2in1/tablet
+  // are left untouched (CSS default 140px applies). The inline style on :root
+  // survives draw.io's theme-switch DOM rebuilds.
+  private applyDeviceTitlePad(): void {
+    const t: string = deviceInfo.deviceType;
+    if (t === '2in1' || t === 'tablet') {
+      return;
+    }
+    this.controller.runJavaScript(
+      "document.documentElement.style.setProperty('--ohos-title-pad', '0px'); true",
+      (err: Error) => {
+        if (err) {
+          hilog.warn(DOMAIN, TAG, 'applyDeviceTitlePad failed: %{public}s', JSON.stringify(err));
+        }
+      });
+  }
+
+  private onFoldStatusChange(): void {
+    // Window size changed (fold/unfold/half-fold): re-measure the menu bar so
+    // the drag-bar height stays correct. Draw.io needs a moment to reflow.
+    setTimeout(() => {
+      this.fetchMenuBarHeight();
+    }, 800);
+  }
+
   // Opens a file handed to the app from the file manager ("open with"). The uri
   // was persisted by EntryAbility; PostConfig's App.prototype.loadFile override
   // intercepts file:// uris, reads them through the native bridge and opens them.
@@ -472,7 +504,7 @@ struct Index {
 
   build() {
     Stack() {
-      Web({ src: `${SCHEME}://${HOST}/index.html?lang=zh`, controller: this.controller })
+      Web({ src: `${SCHEME}://${HOST}/index.html?lang=zh&form=${this.deviceForm}`, controller: this.controller })
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .fileAccess(true)
@@ -520,9 +552,12 @@ struct Index {
         })
         // (No onConsole handler: the JS never emits __OHOS_BRIDGE__startMove and
         // window dragging is driven natively by the drag layer's onTouch.)
+        // (No onConsole handler: the JS never emits __OHOS_BRIDGE__startMove and
+        // window dragging is driven natively by the drag layer's onTouch.)
         .onPageEnd((event: OnPageEndEvent) => {
           hilog.info(DOMAIN, TAG, 'page loaded: %{public}s', event.url);
           this.setupFilePort();
+          this.applyDeviceTitlePad();
           // Measure the menubar height for the drag bar once the page has
           // settled (4s is enough; the padding is now fixed CSS, not injected).
           setTimeout(() => {

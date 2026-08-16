@@ -18,12 +18,26 @@
   - **atlas**:保持其紧凑布局;左上角图标替换为项目图标。
   - **经典 / 极简**:保证菜单栏不顶到三键。
 - **深色模式**:跟随系统外观自动切换。
-- **右上角图标**:移除 draw.io 的 GitHub 跳转 logo 与共享按钮。
+- **右上角图标**:移除 draw.io 的 GitHub 跳转 logo 与共享按钮(分享按钮见第 8 节)。
 
 ## 3. 数据与体验
 
 - **未保存保护**:改动后自动保存草稿(IndexedDB),意外退出可恢复;退出时若有未保存改动弹出确认框。
 - **触屏拖窗**:无鼠标环境下,按住菜单栏即可拖动窗口(平板 / 触屏电脑)。
+
+## 6. 折叠屏与多形态适配
+
+- **形态识别**(`EntryAbility.detectDeviceForm`,写入 `AppStorage('deviceForm')`,经 URL `?form=` 注入页面):
+  - `pc`(2in1)/ `tablet`(平板)/ `phone`(直板手机,`isFoldable()=false`)
+  - `book-fold`(双折叠,单铰链)/ `flip-fold`(小折叠,单铰链 + 展开细长 21:9)/ `tri-fold`(三折叠,双铰链)/ `wide-fold`(阔折叠,`deviceType='widefold'`)
+- **方向策略**(手机类全部沉浸式:隐藏状态栏/导航栏):
+  - 直板手机:`USER_ROTATION_LANDSCAPE` —— 恒定横屏(绘图是横屏活动),可旋转;
+  - **所有折叠屏一律**:单屏(未展开 / 折叠态,手机比例)→ `LANDSCAPE`(绝对横屏;**不能用 `USER_ROTATION_LANDSCAPE`,外屏被系统锁竖屏时它不生效**);展开 → `UNSPECIFIED`(系统默认;**不用 `AUTO_ROTATION`,会被系统旋转锁卡住不恢复**);
+  - 展开屏上用绝对横屏会 180° 倒置(系统在展开屏上旋转方向错误),所以展开必须交还系统默认。
+- **折叠联动**:
+  - 监听 `foldStatusChange`(book/tri)与 **`foldDisplayModeChange`**(阔折叠只走显示模式事件:`FULL`=展开,`MAIN/SUB`=单屏);
+  - 方向切换**延迟 700ms** 应用(折叠动画中途立即设置会让画面反向闪一帧);
+  - 折叠/展开改变窗口尺寸后,页面自动重新测量菜单栏高度(拖拽条跟随);`--ohos-title-pad` 在手机类设备注入 0px(无 PC 三键,消除 140px 空档)。
 
 ## 4. 性能
 
@@ -34,6 +48,22 @@
 
 - 保留 draw.io 的 AGPL-3.0 版权归属;应用内"帮助 → 关于"展示来源、适配内容与开源地址。
 - 本项目整体按 AGPL-3.0 开源,详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
+
+## 7. 紧凑模式开关修复 + 手机默认紧凑
+
+- **背景**:draw.io 的"折叠 / 展开"(紧凑模式)按钮在手机上点了没反应——旧适配把 `setCompactMode` 无条件强制为 false,并每 1 秒轮询清除紧凑类,用户开关被彻底禁用。
+- **修复**(`PostConfig.js` 顶部块 + `grapheditor.css`):
+  - 用户操作(`remember === true`,折叠按钮点击)放行,开关可双向切换;
+  - 自动调用(设置恢复 / 主题切换 / 全屏按钮)按形态给默认值:存在已存偏好则尊重偏好,否则**直板手机(`?form=phone`)默认紧凑**,其余形态默认非紧凑;atlas 主题保持紧凑;
+  - **启动引导窗**:draw.io 上游在矮屏(`740 >= screen.height`)启动后毫秒级自动点击折叠按钮(带 `remember === true`),直板手机上该自动点击正是所需默认(放行,除非用户存过"展开"偏好),其他形态 5 秒内视为自动点击强制非紧凑;
+  - **紧凑模式可退出**:上游 CSS 在紧凑模式下隐藏整个按钮组,触屏设备无路可退;现覆盖为保持按钮组可见(全屏 / 折叠 / 格式),atlas 主题保持原样。
+- **验证**:Pura 90 手机模拟器——全新安装启动即紧凑(`mh=30`,`compact=true`),折叠按钮可见可退出;Mate X7 / 三折叠模拟器——非紧凑,按钮双向切换正常。
+
+## 8. 分享按钮移除
+
+- **背景**:draw.io 上游在经典(kennedy)主题 + 打开文件时,菜单栏按钮组显示蓝色"分享"按钮(`shareButton`,class `geBtn gePrimaryBtn`);离线应用没有分享目标,且该按钮会挤占布局。
+- **修复**(`grapheditor.css`):`.geButtonContainer .geBtn.gePrimaryBtn { display: none !important; }` —— 该选择器只命中菜单栏分享按钮(其余 `.gePrimaryBtn` 都在对话框中,不受影响),所有主题生效。
+- **验证**:MateBook 2in1 实测——打开文件后右上角蓝色分享按钮消失,周围按钮位置正常。
 
 ---
 

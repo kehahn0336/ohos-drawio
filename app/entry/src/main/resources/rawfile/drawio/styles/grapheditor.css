@@ -3737,3 +3737,27 @@ span.geCommentsBadge {
 .geEditor:not(.geSketch) .geToolbarContainer {
   padding-right: var(--ohos-title-pad, 8px) !important;
 }
+
+/* Graphcraft: the sketch top bar follows the dynamic window-key reservation.
+   Overrides the fixed right:152px baked into app.min.js, so phones/foldables
+   (which have no window keys) get the full width via --ohos-title-pad: 0px,
+   while 2in1/tablet keep 12+140=152px exactly as before. */
+.geEditor.geSketch .geToolbarContainer {
+  right: calc(12px + var(--ohos-title-pad, 140px)) !important;
+}
+
+/* Graphcraft: upstream compact mode hides the whole button container
+   (fullscreen / collapse-expand / format), which leaves NO way to exit
+   compact mode on a touch device. Keep it visible so the collapse/expand
+   toggle works in both directions. Atlas keeps its own compact design. */
+.geEditor.geCompactMode .geButtonContainer:not(.geAtlas *, .geEmbed *) {
+  display: inline-flex !important;
+}
+
+/* Graphcraft: remove the share button — upstream shows it in the menubar
+   button container on the kennedy theme ("普通模式" blue button top-right);
+   an offline app has no share target. Other .gePrimaryBtn instances live in
+   dialogs and are untouched. */
+.geButtonContainer .geBtn.gePrimaryBtn {
+  display: none !important;
+}

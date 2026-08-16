@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (c) 2006-2024, JGraph Holdings Ltd
  * Copyright (c) 2006-2024, draw.io AG
  */
@@ -10,9 +10,50 @@ window.ICON_SERVICE_PATH = null;
 // later block below fails to load (a parse/runtime error in one block used to
 // stop PostConfig before this, leaving the tablet stuck in compact mode).
 // - atlas keeps its compact layout ON (on every device) — draw.io's design.
-// - every other theme (kennedy tablet etc.) is forced non-compact so the app
-//   icon + filename title row shows like on PC.
+// - STRAIGHT PHONES (device form "phone", passed as ?form= by the native side)
+//   default to COMPACT: the menubar + toolbar collapse to a single compact
+//   row, which is the right layout for a phone screen.
+// - all other forms (foldables, tablet, 2in1) start NON-compact so the app
+//   icon + filename title row shows like on PC (the original tablet "stuck in
+//   compact" problem).
+// - BUT the user's own toggle must keep working: draw.io's collapse/expand
+//   button calls setCompactMode(!compactMode, true, ...) with remember === true,
+//   while automatic calls (settings restore, theme change) pass no remember.
+//   User toggles (remember === true) are respected and stored; automatic calls
+//   respect a stored preference, else fall back to the per-form default.
+// - Boot window: draw.io auto-clicks the toggle on short screens
+//   (740 >= screen.height, i.e. phones in landscape) milliseconds after
+//   App.main() — no human can tap before the UI renders. On a phone that
+//   auto-click IS our compact default (unless the user previously expanded);
+//   on every other form it is suppressed (non-compact).
 (function() {
+  // Device form injected by the native side as ?form= in the page URL.
+  function deviceForm() {
+    try {
+      var m = /[?&]form=([^&]+)/.exec(window.location.search);
+      if (m) {
+        return m[1];
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+  function isPhone() {
+    return deviceForm() === 'phone';
+  }
+  // Stored user preference (mxSettings.settings.compactMode), if any.
+  function storedCompact() {
+    try {
+      if (typeof mxSettings !== 'undefined' && mxSettings.settings &&
+          typeof mxSettings.settings.compactMode === 'boolean') {
+        return mxSettings.settings.compactMode;
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  var bootTime = Date.now();
+  var BOOT_WINDOW_MS = 5000;
+
   var orig = App.prototype.setCompactMode;
   function isAtlas() {
     try {
@@ -24,20 +65,44 @@ window.ICON_SERVICE_PATH = null;
   App.prototype.setCompactMode = function(active, remember, delay) {
     if (isAtlas()) {
       orig.call(this, active, remember, delay);
-    } else {
-      orig.call(this, false, remember, delay);
+      return;
     }
+    var phone = isPhone();
+    var stored = storedCompact();
+    if (remember === true) {
+      if (Date.now() - bootTime < BOOT_WINDOW_MS) {
+        // Boot window: this remember=true call is the upstream short-screen
+        // auto-click. On a straight phone it IS the compact default we want
+        // (unless the user previously expanded); everywhere else suppress it.
+        if (phone && stored !== false) {
+          orig.call(this, true, remember, delay);
+        } else {
+          orig.call(this, false, remember, delay);
+        }
+        return;
+      }
+      // Real user toggle (collapse/expand button): respect and store it.
+      orig.call(this, active, remember, delay);
+      return;
+    }
+    // Automatic call (settings restore / theme switch / fullscreen button):
+    // respect a stored preference, else default per form — compact on phones,
+    // non-compact everywhere else.
+    var def = stored !== null ? stored : phone;
+    orig.call(this, def, remember, delay);
   };
+  // One-shot cleanup after startup so a leftover geCompactMode from a previous
+  // session never sticks on non-phone forms. Phones keep their compact
+  // default. No interval: polling every second would fight the user's toggle.
   function clear() {
     var node = document.querySelector('.geEditor');
-    if (node != null && !isAtlas()) {
+    if (node != null && !isAtlas() && !isPhone()) {
       node.classList.remove('geCompactMode');
       return true;
     }
     return false;
   }
   setTimeout(clear, 2000);
-  setInterval(clear, 1000);
 })();
 
 // 1. Replace the "Open From" submenu with a single "Open..." item that
@@ -176,6 +241,26 @@ window.ICON_SERVICE_PATH = null;
           } catch (e) {
             ui.actions.get('keyboardShortcuts').funct();
           }
+        }, parent);
+        m.addSeparator(parent);
+        // Graphcraft: feedback entry — shows the QQ group for issues/discussion.
+        m.addItem('问题反馈', null, function() {
+          var div = document.createElement('div');
+          div.style.cssText = 'text-align:center;padding:26px 20px 20px;line-height:1.8;font-size:14px;';
+          div.innerHTML =
+            '<div style="font-size:16px;font-weight:bold;margin-bottom:10px;">问题反馈与交流</div>' +
+            '<div style="font-size:22px;font-weight:bold;letter-spacing:1px;' +
+            'color:var(--primary-color, #0d7eff);">QQ群:344958243</div>' +
+            '<div style="color:var(--secondary-color);margin-top:12px;font-size:12px;">' +
+            '使用中遇到问题可在此反馈,也欢迎加入交流群讨论</div>';
+          var closeBtn = document.createElement('button');
+          closeBtn.textContent = mxResources.get('close');
+          closeBtn.style.cssText = 'margin-top:18px;padding:6px 32px;cursor:pointer;';
+          closeBtn.onclick = function() { ui.hideDialog(); };
+          div.appendChild(closeBtn);
+          var w = Math.min(420, Math.round((window.innerWidth || 800) * 0.8));
+          var h = Math.min(300, Math.round((window.innerHeight || 600) * 0.5));
+          ui.showDialog(div, w, h, true, false);
         }, parent);
         m.addSeparator(parent);
         m.addItem('v' + (EditorUi.VERSION || '1.0.0'), null, function() {
