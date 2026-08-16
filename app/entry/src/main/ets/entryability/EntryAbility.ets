@@ -142,14 +142,25 @@ export default class EntryAbility extends UIAbility {
       if (axes === 2 || status >= display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED) {
         return 'tri-fold';
       }
-      // Single-axis foldable: book-style (阔折叠) has a near-square inner
-      // screen, flip-style (小折叠) is tall and narrow.
+      // Single-axis foldable. Split by the expanded screen's aspect ratio:
+      //   - near-square (~1.0)   : book fold (双折叠, Mate X7)
+      //   - wide (~1.3-1.6)      : wide fold (阔折叠, Pura X Max — runtime
+      //     deviceType reports plain 'foldable', NOT 'widefold', so it used
+      //     to land in book-fold and inherit its PORTRAIT bounce, which
+      //     misrotates the wide screen)
+      //   - tall (>2.0)          : flip fold (小折叠)
       const d = display.getDefaultDisplaySync();
       const w: number = Math.max(d.width, d.height);
       const h: number = Math.min(d.width, d.height);
       const ratio: number = w / h;
       hilog.info(DOMAIN, 'testTag', 'foldable size=%{public}dx%{public}d ratio=%{public}s', w, h, ratio.toFixed(2));
-      return ratio > 2.0 ? 'flip-fold' : 'book-fold';
+      if (ratio > 2.0) {
+        return 'flip-fold';
+      }
+      if (ratio > 1.2) {
+        return 'wide-fold';
+      }
+      return 'book-fold';
     } catch (e) {
       hilog.warn(DOMAIN, 'testTag', 'detectDeviceForm failed: %{public}s', JSON.stringify(e));
       return 'phone';
@@ -179,11 +190,11 @@ export default class EntryAbility extends UIAbility {
   //     folded phone-ratio screen (absolute LANDSCAPE — the outer screen is
   //     system-locked to portrait otherwise). When UNFOLDED each form has its
   //     own recovery: book-fold bounces PORTRAIT->UNSPECIFIED (a single
-  //     UNSPECIFIED keeps the folded direction); tri-fold uses AUTO_ROTATION
-  //     (follows the sensor when unlocked / the lock direction when locked;
-  //     absolute values are upside-down or 90°-off on the triple screen);
-  //     wide-fold takes plain UNSPECIFIED (system decides) which is
-  //     right-side-up on the wide screen.
+  //     UNSPECIFIED keeps the folded direction); tri-fold and wide-fold use
+  //     AUTO_ROTATION (follows the sensor when unlocked / the lock direction
+  //     when locked; UNSPECIFIED is ignored under the rotation lock and
+  //     leaves the window stuck in landscape; absolute values are
+  //     upside-down or 90°-off on the big screens).
   //   - flip-fold (小折叠): landscape on the folded phone-ratio screen, but
   //     follow the system default when unfolded (tall 21:9 inner screen
   //     landscape is too short).
@@ -238,9 +249,11 @@ export default class EntryAbility extends UIAbility {
           // "follow sensor / follow lock" behaviour wanted.
           setOri(window.Orientation.AUTO_ROTATION);
         } else {
-          // wide-fold: the plain UNSPECIFIED (system decides) is the natural
-          // right-side-up direction on the wide screen.
-          setOri(window.Orientation.UNSPECIFIED);
+          // wide-fold unfolded: UNSPECIFIED is ignored while the rotation
+          // lock is on (the window stays stuck in the folded landscape) —
+          // same trap as the tri-fold. AUTO_ROTATION follows the sensor when
+          // unlocked and the lock direction when locked.
+          setOri(window.Orientation.AUTO_ROTATION);
         }
       }
     } else if (this.deviceForm === 'flip-fold') {

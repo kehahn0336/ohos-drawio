@@ -29,14 +29,14 @@
 
 - **形态识别**(`EntryAbility.detectDeviceForm`,写入 `AppStorage('deviceForm')`,经 URL `?form=` 注入页面):
   - `pc`(2in1)/ `tablet`(平板)/ `phone`(直板手机,`isFoldable()=false`)
-  - `book-fold`(双折叠,单铰链)/ `flip-fold`(小折叠,单铰链 + 展开细长 21:9)/ `tri-fold`(三折叠,双铰链)/ `wide-fold`(阔折叠,`deviceType='widefold'`)
+  - `book-fold`(双折叠,单铰链)/ `flip-fold`(小折叠,单铰链 + 展开细长 21:9)/ `tri-fold`(三折叠,双铰链)/ `wide-fold`(阔折叠)
+  - **阔折叠按展开宽高比识别**:运行时 `deviceType` 报 `foldable`(非 `widefold`),靠展开屏比例区分——`1.2~2.0` 宽屏 = `wide-fold`,`~1.0` 近方形 = `book-fold`;否则阔折叠会被误判成双折,继承其 PORTRAIT 刷新而在宽屏上转错方向。
 - **方向策略**(手机类全部沉浸式:隐藏状态栏/导航栏):
   - 直板手机:`USER_ROTATION_LANDSCAPE` —— 恒定横屏(绘图是横屏活动),可旋转;
   - **折叠屏单屏**(未展开 / 折叠态,手机比例)→ `LANDSCAPE`(绝对横屏;**不能用 `USER_ROTATION_LANDSCAPE`,外屏被系统锁竖屏时它不生效**);
   - **折叠屏展开**(各形态独立):
     - 双折叠 → `PORTRAIT`→`UNSPECIFIED` 双跳刷新(一次 `UNSPECIFIED` 会保留折叠方向,必须强制刷新一次);
-    - 三折叠 → `AUTO_ROTATION`(未锁跟随传感器方向,展开大屏自然正向;**绝对方向在展开屏上会 180° 倒置或偏转 90°**;锁定跟随锁方向);
-    - 阔折叠 → `UNSPECIFIED`(系统决定即正向);
+    - 三折叠 / 阔折叠 → `AUTO_ROTATION`(未锁跟随传感器方向,展开大屏自然正向;锁定跟随锁方向;**绝对方向在展开屏上会 180° 倒置或偏转 90°,`UNSPECIFIED` 在锁定时被忽略、画面钉死在横屏**);
     - 小折叠 → 展开交还 `UNSPECIFIED`(展开屏 21:9 细长,横屏太矮)。
   - 展开事件用 `getFoldStatus()` 取权威状态——**不能信 `foldDisplayModeChange` 的 mode 值**:三折叠全展开报 `mode=5`(非 `FULL=1`),直接当折叠会把展开屏钉死在横屏。
 - **折叠联动**:
