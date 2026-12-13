@@ -23,6 +23,7 @@ import { fileShare } from '@kit.CoreFileKit';
 const DOMAIN = 0x0000;
 const TITLE_DECOR_HEIGHT_PX = 40;
 const EXTERNAL_OPEN_URI = 'externalOpenUri';
+const EXTERNAL_OPEN_SEQ = 'externalOpenSeq';
 
 const DIR_PERMISSIONS: Array<Permissions> = [
   'ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY',
@@ -57,12 +58,16 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onNewWant');
   }
 
+  private externalOpenSeq: number = 0;
+
   // When the app is launched from the file manager ("open with") to open a
   // document, persist the temporary grant and hand the uri to the page so
   // draw.io can load it (Index.ets reads externalOpenUri after the page loads).
   private handleExternalOpen(want: Want): void {
     try {
       const uri: string = want.uri ?? '';
+      hilog.info(DOMAIN, 'testTag', 'handleExternalOpen action=%{public}s uri=%{public}s',
+        want.action ?? '', uri);
       if (uri.startsWith('file://') || uri.startsWith('content://')) {
         fileShare.persistPermission([{ uri: uri, operationMode: 3 }]).then(() => {
           hilog.info(DOMAIN, 'testTag', 'persisted external open uri: %{public}s', uri);
@@ -70,6 +75,7 @@ export default class EntryAbility extends UIAbility {
           hilog.warn(DOMAIN, 'testTag', 'persistPermission external failed: %{public}s', JSON.stringify(e));
         });
         AppStorage.setOrCreate<string>(EXTERNAL_OPEN_URI, uri);
+        AppStorage.setOrCreate<number>(EXTERNAL_OPEN_SEQ, ++this.externalOpenSeq);
       }
     } catch (e) {
       hilog.warn(DOMAIN, 'testTag', 'handleExternalOpen failed: %{public}s', JSON.stringify(e));

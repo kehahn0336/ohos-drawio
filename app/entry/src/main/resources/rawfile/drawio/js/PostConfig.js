@@ -167,6 +167,29 @@ window.ICON_SERVICE_PATH = null;
       }
     }
   };
+
+  // Graceful fallback for read-only / ungranted external files: if writing back
+  // to the original URI fails with EACCES, clear the handle and prompt the
+  // native Save As picker so the user never loses edits.
+  if (typeof LocalFile !== 'undefined' && typeof LocalFile.prototype.saveFile === 'function') {
+    var origLocalSaveFile = LocalFile.prototype.saveFile;
+    LocalFile.prototype.saveFile = function(title, revision, success, error, useCurrentData, unloading, overwrite) {
+      var file = this;
+      var wrappedError = function(err) {
+        var msg = (err && err.message) ? String(err.message) : String(err || '');
+        if (!unloading && msg.indexOf('EACCES') >= 0 && file.fileHandle != null && file.ui != null) {
+          file.fileHandle = null;
+          file.invalidFileHandle = true;
+          file.ui.saveFile(true, success);
+          return;
+        }
+        if (error != null) {
+          error(err);
+        }
+      };
+      return origLocalSaveFile.call(this, title, revision, success, wrappedError, useCurrentData, unloading, overwrite);
+    };
+  }
 })();
 
 // 5. Autosave off by default: manual Ctrl+S / save button only
@@ -201,6 +224,439 @@ window.ICON_SERVICE_PATH = null;
       }
     });
   };
+})();
+
+// 4b. Export -> PDF: build a diagram-only HTML page (single or multi-page,
+//     mirroring EditorUi.prototype.print's offscreen temporary-graph loop) and
+//     hand it to the native side, which serves it via pdfSchemeHandler and
+//     calls ArkWeb's createPdf (vector print-to-PDF, no editor chrome).
+//     Also intercepts ExportDialog.exportFile for "Export as -> Advanced -> PDF".
+(function() {
+  var MAX_PDF_PX = 19000; // ~198 in at 96 DPI (PDF spec max is 200 in)
+
+  function getSvgSize(svg) {
+    var vb = svg.getAttribute('viewBox');
+    if (vb) {
+      var parts = vb.trim().split(/[\s,]+/);
+      if (parts.length === 4) {
+        var vw = parseFloat(parts[2]);
+        var vh = parseFloat(parts[3]);
+        if (vw > 0 && vh > 0) {
+          return { w: vw, h: vh };
+        }
+      }
+    }
+    var w = parseFloat(svg.getAttribute('width'));
+    var h = parseFloat(svg.getAttribute('height'));
+    return {
+      w: (w > 0 && isFinite(w)) ? w : 0,
+      h: (h > 0 && isFinite(h)) ? h : 0
+    };
+  }
+
+  function prefixSvgIds(svgXml, prefix) {
+    // Collect local id definitions and rewrite references so multi-page SVGs
+    // in one HTML document never collide on clipPath/gradient/filter IDs.
+    var ids = {};
+    var hasAny = false;
+    svgXml.replace(/\bid="([^"]+)"/g, function(_, id) {
+      ids[id] = true;
+      hasAny = true;
+      return '';
+    });
+    if (!hasAny) {
+      return svgXml;
+    }
+    return svgXml
+      .replace(/\bid="([^"]+)"/g, function(m, id) {
+        return ids[id] ? ('id="' + prefix + id + '"') : m;
+      })
+      .replace(/url\(#([^)'"]+)\)/g, function(m, id) {
+        return ids[id] ? ('url(#' + prefix + id + ')') : m;
+      })
+      .replace(/((?:xlink:)?href=")#([^"]+)"/g, function(m, attr, id) {
+        return ids[id] ? (attr + '#' + prefix + id + '"') : m;
+      });
+  }
+
+  function renderGraphPageToSvg(editorUi, page, pageIndex, totalPages, opts) {
+    var mainGraph = editorUi.editor.graph;
+    var isCurrent = (page == null || page === editorUi.currentPage);
+    var targetGraph = isCurrent ? mainGraph : null;
+
+    if (targetGraph == null) {
+      targetGraph = editorUi.createTemporaryGraph(mainGraph.stylesheet);
+      targetGraph.shapeForegroundColor = mainGraph.shapeForegroundColor;
+      targetGraph.shapeBackgroundColor = mainGraph.shapeBackgroundColor;
+      targetGraph.container.style.cssText =
+        'position:absolute;left:-99999px;top:-99999px;visibility:hidden;pointer-events:none;';
+
+      if (page.root == null) {
+        editorUi.updatePageRoot(page);
+      }
+
+      var pv = true;
+      var mathEnabled = false;
+      var shadowVisible = false;
+      var bg = null;
+      var bgImage = null;
+
+      if (page.viewState != null) {
+        pv = page.viewState.pageVisible;
+        mathEnabled = page.viewState.mathEnabled;
+        shadowVisible = page.viewState.shadowVisible;
+        bg = page.viewState.background;
+        bgImage = page.viewState.backgroundImage;
+        if (page.viewState.pageFormat != null) {
+          targetGraph.pageFormat = page.viewState.pageFormat;
+        }
+        if (page.viewState.gridSize != null) {
+          targetGraph.gridSize = page.viewState.gridSize;
+        }
+        targetGraph.hiddenTags = page.viewState.hiddenTags || [];
+      }
+
+      if (bgImage != null && bgImage.originalSrc != null && editorUi.createImageForPageLink) {
+        bgImage = editorUi.createImageForPageLink(bgImage.originalSrc, page);
+      }
+
+      targetGraph.background = bg;
+      targetGraph.backgroundImage = (bgImage != null) ?
+        new mxImage(bgImage.src, bgImage.width, bgImage.height, bgImage.x, bgImage.y) : null;
+      targetGraph.pageVisible = pv;
+      targetGraph.mathEnabled = mathEnabled;
+      targetGraph.shadowVisible = shadowVisible;
+
+      var origGetBounds = targetGraph.getGraphBounds;
+      targetGraph.getGraphBounds = function() {
+        var bounds = origGetBounds.apply(this, arguments);
+        var img = this.backgroundImage;
+        if (img != null && img.width != null && img.height != null) {
+          var t = this.view.translate;
+          var s = this.view.scale;
+          bounds = mxRectangle.fromRectangle(bounds);
+          bounds.add(new mxRectangle(
+            (t.x + img.x) * s, (t.y + img.y) * s,
+            img.width * s, img.height * s));
+        }
+        return bounds;
+      };
+
+      var origGetGlobalVar = targetGraph.getGlobalVariable;
+      targetGraph.getGlobalVariable = function(name) {
+        if (name === 'page') {
+          return page.getName();
+        } else if (name === 'pagenumber') {
+          return pageIndex + 1;
+        } else if (name === 'pagecount') {
+          return totalPages;
+        }
+        return origGetGlobalVar.apply(this, arguments);
+      };
+
+      document.body.appendChild(targetGraph.container);
+      targetGraph.model.setRoot(page.root);
+    }
+
+    var origLightDark = mxUtils.lightDarkColorSupported;
+    var origPreferDark = mxUtils.preferDarkColor;
+    try {
+      var bgColor = targetGraph.background;
+      if (bgColor == null || bgColor === '' || bgColor === mxConstants.NONE) {
+        bgColor = opts.bg;
+      }
+      if (opts.transparent) {
+        bgColor = null;
+      } else if (bgColor == null || bgColor === '' || bgColor === mxConstants.NONE) {
+        bgColor = '#ffffff';
+      }
+
+      // Resolve adaptive light-dark() colors to light for standard white/paper PDFs
+      // so dark-mode UI does not produce white-on-white strokes/text.
+      var useLightTheme = (bgColor == null || bgColor === '#ffffff' || bgColor === '#fff' ||
+        bgColor === 'white');
+      if (useLightTheme) {
+        mxUtils.lightDarkColorSupported = false;
+        mxUtils.preferDarkColor = false;
+      }
+
+      var scale = (opts.scale != null && opts.scale > 0 && isFinite(opts.scale)) ? opts.scale : 1;
+      var border = (opts.border != null && opts.border >= 0 && isFinite(opts.border)) ? opts.border : 10;
+      var ignoreSel = !isCurrent || opts.ignoreSelection || mainGraph.isSelectionEmpty();
+      var exportType = (opts.pageVisible && targetGraph.pageVisible) ? 'page' : null;
+      var theme = useLightTheme ? 'light' : null;
+
+      var svg = targetGraph.getSvg(
+        bgColor, scale, border, false, null, ignoreSel,
+        null, null, null, null, null, theme, exportType,
+        null, null, null, !!opts.grid
+      );
+
+      if (opts.shadows === true || (opts.shadows == null && targetGraph.shadowVisible)) {
+        targetGraph.addSvgShadow(svg);
+      }
+
+      var size = getSvgSize(svg);
+      return {
+        svg: svg,
+        w: size.w,
+        h: size.h,
+        bg: bgColor || '#ffffff',
+        empty: (size.w <= 1 || size.h <= 1)
+      };
+    } catch (e) {
+      var pf = targetGraph.pageFormat || { width: 827, height: 1169 };
+      return {
+        svg: null,
+        w: pf.width || 827,
+        h: pf.height || 1169,
+        bg: '#ffffff',
+        empty: true
+      };
+    } finally {
+      mxUtils.lightDarkColorSupported = origLightDark;
+      mxUtils.preferDarkColor = origPreferDark;
+      if (!isCurrent && targetGraph != null && targetGraph.container != null &&
+          targetGraph.container.parentNode != null) {
+        targetGraph.container.parentNode.removeChild(targetGraph.container);
+      }
+    }
+  }
+
+  function convertSvgImagesAsync(editor, svg) {
+    return new Promise(function(resolve) {
+      if (svg == null || editor == null || typeof editor.convertImages !== 'function') {
+        resolve(svg);
+        return;
+      }
+      var settled = false;
+      var finish = function(result) {
+        if (!settled) {
+          settled = true;
+          resolve(result || svg);
+        }
+      };
+      setTimeout(function() { finish(svg); }, 4000);
+      try {
+        editor.convertImages(svg, function(converted) {
+          finish(converted);
+        });
+      } catch (e) {
+        finish(svg);
+      }
+    });
+  }
+
+  function exportToNativePdf(editorUi, opts) {
+    var filename = opts.filename;
+    if (!filename) {
+      var base = editorUi.getBaseFilename(!opts.currentPage);
+      if (opts.includeXml && !/\.drawio$/i.test(base)) {
+        base = base + '.drawio';
+      }
+      filename = base + '.pdf';
+    } else if (!/\.pdf$/i.test(filename)) {
+      filename = filename + '.pdf';
+    }
+
+    var embedXml = '';
+    if (opts.includeXml) {
+      try {
+        embedXml = editorUi.getFileData(
+          true, null, null, null, opts.ignoreSelection,
+          opts.currentPage === false ? false : true,
+          null, null, null, !Editor.defaultCompressed, true
+        ) || '';
+      } catch (e) {
+        embedXml = '';
+      }
+    }
+
+    try {
+      editorUi.spinner.spin(document.body, mxResources.get('export'));
+
+      var pages = editorUi.pages;
+      var targetPages = [];
+      var pageIndices = [];
+      var totalPages = (pages != null && pages.length > 0) ? pages.length : 1;
+
+      if (opts.currentPage === false && pages != null && pages.length > 1) {
+        var i0 = 0;
+        var imax = pages.length - 1;
+        if (opts.pageRange != null) {
+          if (typeof opts.pageRange.from === 'number') {
+            i0 = Math.max(0, Math.min(pages.length - 1, opts.pageRange.from));
+          }
+          if (typeof opts.pageRange.to === 'number') {
+            imax = Math.max(i0, Math.min(pages.length - 1, opts.pageRange.to));
+          }
+        }
+        for (var i = i0; i <= imax; i++) {
+          targetPages.push(pages[i]);
+          pageIndices.push(i);
+        }
+      } else {
+        var curIdx = (pages != null && editorUi.currentPage != null) ?
+          editorUi.getPageIndex(editorUi.currentPage) : 0;
+        targetPages.push(editorUi.currentPage || null);
+        pageIndices.push(curIdx >= 0 ? curIdx : 0);
+      }
+
+      var rendered = [];
+      var nonEmptyCount = 0;
+      for (var p = 0; p < targetPages.length; p++) {
+        var item = renderGraphPageToSvg(editorUi, targetPages[p], pageIndices[p], totalPages, opts);
+        if (!item.empty) {
+          nonEmptyCount++;
+        }
+        rendered.push(item);
+      }
+
+      if (nonEmptyCount === 0) {
+        editorUi.spinner.stop();
+        editorUi.handleError({ message: mxResources.get('drawingEmpty') });
+        return;
+      }
+
+      // Convert external/relative <image> references to data URIs for every page.
+      var chain = Promise.resolve();
+      rendered.forEach(function(item, idx) {
+        chain = chain.then(function() {
+          return convertSvgImagesAsync(editorUi.editor, item.svg).then(function(svg2) {
+            item.svg = svg2;
+            if (svg2 != null) {
+              var xml = mxUtils.getXml(svg2);
+              item.xml = (rendered.length > 1) ? prefixSvgIds(xml, 'p' + idx + '_') : xml;
+            } else {
+              item.xml = '';
+            }
+          });
+        });
+      });
+
+      chain.then(function() {
+        var maxW = 0;
+        var maxH = 0;
+        for (var k = 0; k < rendered.length; k++) {
+          if (rendered[k].w > maxW) { maxW = rendered[k].w; }
+          if (rendered[k].h > maxH) { maxH = rendered[k].h; }
+        }
+        var pdfW = Math.max(100, Math.ceil(maxW));
+        var pdfH = Math.max(100, Math.ceil(maxH));
+        if (pdfW > MAX_PDF_PX || pdfH > MAX_PDF_PX) {
+          var ratio = Math.min(MAX_PDF_PX / pdfW, MAX_PDF_PX / pdfH);
+          pdfW = Math.max(100, Math.floor(pdfW * ratio));
+          pdfH = Math.max(100, Math.floor(pdfH * ratio));
+        }
+
+        var pageDivs = [];
+        for (var k2 = 0; k2 < rendered.length; k2++) {
+          var bg = rendered[k2].bg || '#ffffff';
+          pageDivs.push('<div class="pdf-page" style="background:' + bg + '">' +
+            (rendered[k2].xml || '') + '</div>');
+        }
+
+        var isPrintMode = (opts.mode === 'print');
+        var styleCss = isPrintMode ? (
+          '@page{margin:8mm}' +
+          'html,body{margin:0;padding:0;background:#ffffff}' +
+          '.pdf-page{width:100vw;height:100vh;' +
+          'display:flex;align-items:center;justify-content:center;' +
+          'overflow:hidden;box-sizing:border-box;' +
+          'page-break-after:always;break-after:page}' +
+          '.pdf-page:last-child{page-break-after:auto;break-after:auto}' +
+          '.pdf-page>svg{display:block;max-width:100%;max-height:100%;width:auto;height:auto}'
+        ) : (
+          '@page{size:' + pdfW + 'px ' + pdfH + 'px;margin:0}' +
+          'html,body{margin:0;padding:0;background:#ffffff}' +
+          '.pdf-page{width:' + pdfW + 'px;height:' + pdfH + 'px;' +
+          'display:flex;align-items:center;justify-content:center;' +
+          'overflow:hidden;box-sizing:border-box;' +
+          'page-break-after:always;break-after:page}' +
+          '.pdf-page:last-child{page-break-after:auto;break-after:auto}' +
+          '.pdf-page>svg{display:block;max-width:100%;max-height:100%;height:auto}'
+        );
+
+        var html = '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+          '<style>' + styleCss + '</style></head><body>' + pageDivs.join('') + '</body></html>';
+
+        var apiMethod = isPrintMode ? 'printPdf' : 'exportPdf';
+        return window.__ohosFileApi(apiMethod, {
+          name: filename,
+          html: html,
+          width: pdfW,
+          height: pdfH,
+          xml: isPrintMode ? '' : embedXml
+        });
+      }).then(function() {
+        editorUi.spinner.stop();
+      }).catch(function(e) {
+        editorUi.spinner.stop();
+        if (e && e.name === 'AbortError') {
+          return;
+        }
+        editorUi.handleError(e);
+      });
+    } catch (e) {
+      editorUi.spinner.stop();
+      editorUi.handleError(e);
+    }
+  }
+
+  var origDownloadFile = EditorUi.prototype.downloadFile;
+  EditorUi.prototype.downloadFile = function(format, uncompressed, addShadow, ignoreSelection,
+      currentPage, pageVisible, transparent, scale, border, grid, includeXml, pageRange,
+      margin, fit, sheetsAcross, sheetsDown, shadows, icons) {
+    if (format !== 'pdf') {
+      return origDownloadFile.apply(this, arguments);
+    }
+    var effectiveBorder = (margin != null && !isNaN(margin)) ? Number(margin) :
+      ((border != null && !isNaN(border)) ? Number(border) : 10);
+    exportToNativePdf(this, {
+      ignoreSelection: ignoreSelection,
+      currentPage: currentPage,
+      pageVisible: pageVisible,
+      transparent: transparent,
+      scale: (scale != null && !isNaN(scale)) ? Number(scale) : 1,
+      border: effectiveBorder,
+      grid: grid,
+      includeXml: !!includeXml,
+      pageRange: pageRange,
+      shadows: (shadows != null) ? shadows : addShadow
+    });
+  };
+
+  // Expose native system print helper so the Print action (Ctrl+P / File -> Print)
+  // renders the same clean single/multi-page diagram HTML and opens HarmonyOS PrintKit.
+  window.__ohosPrintDiagram = function(editorUi, opts) {
+    opts = opts || {};
+    opts.mode = 'print';
+    exportToNativePdf(editorUi, opts);
+  };
+
+  // Also intercept "File -> Export as -> Advanced... -> PDF" so it does not
+  // POST to the placeholder EXPORT_URL (REPLACE_WITH_YOUR_IMAGE_SERVER).
+  if (typeof ExportDialog !== 'undefined' && typeof ExportDialog.exportFile === 'function') {
+    var origExportDialogFile = ExportDialog.exportFile;
+    ExportDialog.exportFile = function(editorUi, name, format, bg, s, b, dpi, grid) {
+      if (format === 'pdf') {
+        editorUi.hideDialog();
+        exportToNativePdf(editorUi, {
+          filename: name,
+          bg: (bg != null && bg !== 'none') ? bg : '#ffffff',
+          transparent: (bg == null || bg === 'none'),
+          scale: (s != null && !isNaN(s)) ? Number(s) : 1,
+          border: (b != null && !isNaN(b)) ? Number(b) : 10,
+          grid: !!grid,
+          currentPage: true,
+          pageVisible: false,
+          ignoreSelection: true
+        });
+        return;
+      }
+      return origExportDialogFile.apply(this, arguments);
+    };
+  }
 })();
 
 // Hide cloud collaboration buttons (Share/Collaborate/User) not available offline
@@ -410,6 +866,18 @@ window.ICON_SERVICE_PATH = null;
   }
 })();
 
+// Export -> PDF: this app is offline with no reachable /export server (EXPORT_URL
+// is a placeholder in PreConfig.js), so the default PDF export POSTs to that
+// server and comes back blank/white. Keep printPdfExport = false so the
+// exportPdf action routes through downloadFile('pdf'), which is overridden in
+// block 4b above to render single/multi-page SVG HTML and call ArkWeb's native
+// createPdf through the file bridge.
+(function() {
+  if (typeof EditorUi !== 'undefined') {
+    EditorUi.prototype.printPdfExport = false;
+  }
+})();
+
 // App icon at the top-left of the draw.io menubar:
 // replace draw.io's logo (geAppIcon background = Editor.logoImage) with ours,
 // and the atlas small logo (geSmallAppIcon <img>) too; strip the orange/yellow
@@ -473,15 +941,65 @@ window.ICON_SERVICE_PATH = null;
 // Hide items that are dead or confusing in this single-window offline app:
 // - synchronize/share: cloud actions, integrations disabled
 // - rename/makeCopy: handled by the native file manager
+// - exportUrl/publishLink: require online app.diagrams.net links
+// Also redirect Print (Ctrl+P / File -> Print) to local PDF export because
+// single-window ArkWeb blocks window.open('') print previews.
 (function() {
+  if (typeof Editor !== 'undefined') {
+    Editor.enableExportUrl = false;
+  }
   if (typeof Menus !== 'undefined') {
     Menus.prototype.hiddenMenuItems = {
       'synchronize': true,
       'rename': true,
       'makeCopy': true,
-      'share': true
+      'share': true,
+      'exportUrl': true,
+      'publishLink': true
     };
   }
+  var origInitPrint = App.prototype.init;
+  App.prototype.init = function() {
+    origInitPrint.apply(this, arguments);
+    var self = this;
+    try {
+      var printAct = this.actions.get('print');
+      if (printAct != null) {
+        printAct.funct = function() {
+          if (typeof window.__ohosPrintDiagram === 'function') {
+            self.showPrintDialog(mxResources.get('print'), function(preview, args) {
+              var pageCount = (self.pages != null) ? self.pages.length : 1;
+              var noPages = self.pages == null || self.pages.length <= 1;
+              var idx = self.getPageIndex(self.currentPage);
+              var curPage = (idx != null) ? idx + 1 : 1;
+              var pageRange = (!args.allPages && (args.pagesFrom != curPage || args.pagesTo != curPage)) ?
+                { from: Math.max(0, Math.min(pageCount - 1, args.pagesFrom - 1)),
+                  to: Math.max(0, Math.min(pageCount - 1, args.pagesTo - 1)) } : null;
+              var onlyCurrent = noPages || (!args.allPages && args.pagesFrom == curPage && args.pagesTo == curPage);
+              window.__ohosPrintDiagram(self, {
+                ignoreSelection: !args.selection,
+                currentPage: onlyCurrent,
+                pageVisible: !args.crop,
+                transparent: false,
+                scale: (args.scale != null && !isNaN(args.scale)) ? Number(args.scale) : 1,
+                border: (args.border != null && !isNaN(args.border)) ? Number(args.border) : 10,
+                grid: !!args.grid,
+                pageRange: pageRange,
+                shadows: args.shadows
+              });
+            }, mxResources.get('print'));
+          } else {
+            var pdfAct = self.actions.get('exportPdf');
+            if (pdfAct != null) {
+              pdfAct.funct();
+            }
+          }
+        };
+      }
+    } catch (e) {
+      // ignore
+    }
+  };
 })();
 
 // Local files in the "Open Recent" menu. draw.io deliberately never records
@@ -505,19 +1023,116 @@ window.ICON_SERVICE_PATH = null;
     }
   };
 
-  // The "Open Recent" menu calls editorUi.loadFile(id), which resolves to
-  // App.prototype.loadFile (not EditorUi's) -- that one looks the id up
-  // against cloud services and fails for our native file:// uri. Intercept
-  // device uris here and reopen them through the native bridge.
+  // When cold-launched via "Open With" (?extopen=1), suppress draw.io's async
+  // checkDrafts/loadDraft/showSplash startup flow so an orphan IndexedDB draft
+  // or blank default file ("未命名绘图.drawio") cannot race and overwrite the
+  // real external file with an unsaved untitled diagram.
+  var externalOpenActive = (typeof urlParams !== 'undefined' && urlParams['extopen'] == '1');
+  if (typeof App.prototype.checkDrafts === 'function') {
+    var origCheckDrafts = App.prototype.checkDrafts;
+    App.prototype.checkDrafts = function() {
+      if (externalOpenActive) {
+        return;
+      }
+      return origCheckDrafts.apply(this, arguments);
+    };
+  }
+  if (typeof App.prototype.loadDraft === 'function') {
+    var origLoadDraft = App.prototype.loadDraft;
+    App.prototype.loadDraft = function() {
+      if (externalOpenActive) {
+        return;
+      }
+      return origLoadDraft.apply(this, arguments);
+    };
+  }
+
+  // Plain SVG compatibility: draw.io's openFileHandle throws "Not a diagram file"
+  // on regular SVG vector files that lack a draw.io content="..." attribute.
+  // Keep editable .drawio.svg on the native diagram path, and import plain SVGs
+  // directly onto a canvas so "Open With" / "Open..." works seamlessly.
+  if (typeof EditorUi !== 'undefined' && typeof EditorUi.prototype.openFileHandle === 'function') {
+    var origOpenFileHandle = EditorUi.prototype.openFileHandle;
+    EditorUi.prototype.openFileHandle = function(data, name, file, temp, fileHandle, editable, done) {
+      if (typeof data === 'string' && name != null && /\.svg$/i.test(name)) {
+        var isPlainSvg = false;
+        try {
+          var doc = mxUtils.parseXml(data);
+          var root = doc != null ? doc.documentElement : null;
+          if (root != null && root.nodeName != null && root.nodeName.toLowerCase() === 'svg') {
+            var contentAttr = root.getAttribute('content');
+            if (contentAttr == null || contentAttr.length === 0) {
+              isPlainSvg = true;
+            }
+          }
+        } catch (e) {
+          // fall through to original handler
+        }
+        if (isPlainSvg && file != null && typeof this.importFiles === 'function') {
+          this.spinner.stop();
+          var targetName = name.replace(/\.svg$/i, '.drawio');
+          if (this.getCurrentFile() == null) {
+            this.fileLoaded(new LocalFile(this, this.emptyDiagramXml, targetName, true));
+          }
+          var selfUi = this;
+          this.importFiles([file], 40, 40, this.maxImageSize, null, function() {
+            if (done != null) { done(); }
+          });
+          // Keep current view centered on the imported SVG after layout settles
+          setTimeout(function() {
+            try {
+              var g = selfUi.editor && selfUi.editor.graph;
+              if (g != null && g.getSelectionCount() > 0) {
+                g.scrollCellToVisible(g.getSelectionCell(), true);
+              }
+            } catch (e) { /* ignore */ }
+          }, 200);
+          return;
+        }
+      }
+      return origOpenFileHandle.apply(this, arguments);
+    };
+  }
+
+  // The "Open Recent" menu and external "Open With" calls editorUi.loadFile(id),
+  // which resolves to App.prototype.loadFile (not EditorUi's) -- that one looks
+  // the id up against cloud services and fails for native file:///content:// uris.
+  // Intercept them here, build a native FileSystemFileHandle so Ctrl+S saves back
+  // in place and the file is recorded in Open Recent, and load via loadFileSystemEntry.
   var origAppLoadFile = App.prototype.loadFile;
   App.prototype.loadFile = function(id, sameWindow, file, success, force) {
-    if (typeof id === 'string' && id.indexOf('file://') === 0 && file == null) {
+    if (id == null && file == null && externalOpenActive) {
+      // Ignore startup's empty loadFile() fallback while external open is in flight.
+      return;
+    }
+    if (typeof id === 'string' &&
+        (id.indexOf('file://') === 0 || id.indexOf('content://') === 0) &&
+        file == null) {
+      externalOpenActive = true;
       var self = this;
       var name = 'drawing.drawio';
       try {
-        name = decodeURIComponent(id.substring(id.lastIndexOf('/') + 1));
+        var rawName = id.substring(id.lastIndexOf('/') + 1).split(/[?#]/)[0];
+        if (rawName) {
+          name = decodeURIComponent(rawName);
+        }
       } catch (e) {
         // keep default name
+      }
+      var handle = (typeof window.__ohosMakeFileHandle === 'function') ?
+        window.__ohosMakeFileHandle(id, name) : null;
+      if (handle != null && typeof self.loadFileSystemEntry === 'function') {
+        self.hideDialog();
+        if (self.spinner != null) {
+          self.spinner.spin(document.body, mxResources.get('loading'));
+        }
+        self.loadFileSystemEntry(handle, null, function(e) {
+          if (self.spinner != null) {
+            self.spinner.stop();
+          }
+          self.handleError(e, mxResources.get('errorLoadingFile'));
+        });
+        return;
       }
       window.__ohosFileApi('read', { uri: id }).then(function(data) {
         var bin = atob(data.content);
@@ -526,6 +1141,7 @@ window.ICON_SERVICE_PATH = null;
           bytes[i] = bin.charCodeAt(i);
         }
         var file2 = new File([bytes], name, { lastModified: Date.now() });
+        self.hideDialog();
         self.openFiles([file2], false, function() {
           if (success != null) { success(); }
         });

@@ -109,47 +109,58 @@
     };
   }
 
+  function guessMimeType(name) {
+    if (!name) {
+      return '';
+    }
+    var lower = name.toLowerCase();
+    if (/\.png$/.test(lower)) { return 'image/png'; }
+    if (/\.jpe?g$/.test(lower)) { return 'image/jpeg'; }
+    if (/\.svg$/.test(lower)) { return 'image/svg+xml'; }
+    if (/\.pdf$/.test(lower)) { return 'application/pdf'; }
+    if (/\.(drawio|xml)$/.test(lower)) { return 'application/xml'; }
+    return '';
+  }
+
+  window.__ohosMakeFileHandle = function(uri, name) {
+    var fileName = name || 'drawing.drawio';
+    var lastModified = Date.now();
+    return {
+      name: fileName,
+      uri: uri,
+      kind: 'file',
+      queryPermission: function() {
+        return Promise.resolve('granted');
+      },
+      requestPermission: function() {
+        return Promise.resolve('granted');
+      },
+      getFile: function() {
+        return window.__ohosFileApi('read', { uri: uri }).then(function(data) {
+          return new File([base64ToBytes(data.content)], fileName, {
+            type: guessMimeType(fileName),
+            lastModified: lastModified
+          });
+        });
+      },
+      createWritable: function() {
+        return Promise.resolve(makeWritable(uri, function() {
+          lastModified = Date.now();
+        }));
+      }
+    };
+  };
+
   window.showOpenFilePicker = function(opts) {
     return window.__ohosFileApi('open', {}).then(function(res) {
-      var lastModified = Date.now();
-      return [{
-        name: res.name,
-        uri: res.uri,
-        kind: 'file',
-        getFile: function() {
-          return window.__ohosFileApi('read', { uri: res.uri }).then(function(data) {
-            return new File([base64ToBytes(data.content)], res.name, { lastModified: lastModified });
-          });
-        },
-        createWritable: function() {
-          return Promise.resolve(makeWritable(res.uri, function() {
-            lastModified = Date.now();
-          }));
-        }
-      }];
+      return [window.__ohosMakeFileHandle(res.uri, res.name)];
     });
   };
 
   window.showSaveFilePicker = function(opts) {
     var suggested = (opts && opts.suggestedName) || 'drawing.drawio';
     return window.__ohosFileApi('save', { name: suggested }).then(function(res) {
-      var name = res.name;
-      var lastModified = Date.now();
-      return {
-        name: name,
-        uri: res.uri,
-        kind: 'file',
-        getFile: function() {
-          return window.__ohosFileApi('read', { uri: res.uri }).then(function(data) {
-            return new File([base64ToBytes(data.content)], name, { lastModified: lastModified });
-          });
-        },
-        createWritable: function() {
-          return Promise.resolve(makeWritable(res.uri, function() {
-            lastModified = Date.now();
-          }));
-        }
-      };
+      return window.__ohosMakeFileHandle(res.uri, res.name);
     });
   };
 })();

@@ -71,6 +71,21 @@
 - **修复**(`grapheditor.css`):`.geButtonContainer .geBtn.gePrimaryBtn { display: none !important; }` —— 该选择器只命中菜单栏分享按钮(其余 `.gePrimaryBtn` 都在对话框中,不受影响),所有主题生效。
 - **验证**:MateBook 2in1 实测——打开文件后右上角蓝色分享按钮消失,周围按钮位置正常。
 
+## 9. 离线矢量 PDF 导出（单页 / 多页 / 内嵌图表副本）
+
+- **背景**:draw.io 默认 PDF 导出 POST 到 `EXPORT_URL` 占位地址,在离线应用里返回 404 导致白屏。
+- **实现**(`PostConfig.js` + `Index.ets`):
+  - 拦截 `EditorUi.prototype.downloadFile('pdf')` 与 `ExportDialog.exportFile('pdf')`，支持单页、多页（`createTemporaryGraph` 离屏遍历）与页码范围导出，并内联 SVG 图片、防多页 ID 冲突、兼容深色模式。
+  - 原生系统打印对接：`module.json5` 声明 `ohos.permission.PRINT`，`文件 → 打印...`（`Ctrl+P`）通过 `pdfController.createWebPrintDocumentAdapter()` + `print.print()` 直接拉起鸿蒙系统打印预览弹窗（支持选打印机、份数、纸张、自动横竖向、多页自适应排版）。
+  - 原生侧独立 `pdfController` + `pdfSchemeHandler` 通过虚拟 URL (`drawio://local/__ohos_pdf_export.html`) 加载 HTML（彻底规避 `loadData` 遇 `#` 截断与长度上限），按 96 DPI 将像素换算为英寸传给 ArkWeb `createPdf` 输出真矢量 PDF，且在 `finally` 中立即隐藏渲染层避免白闪或取消保存卡死。
+  - 支持“包含我的图表副本”（`includeXml`）：自动命名 `*.drawio.pdf`，通过 PDF 1.4 标准 Incremental Update 无损写入 `/Subject` 元数据，导出的 PDF 可直接拖回/打开继续二次编辑。
+
+## 10. `.drawio` / `.mxfile` 文件关联与冷热启动打开修复
+
+- **自定义 UTD**:新增 `rawfile/arkdata/utd/utd.json5` 注册 `com.hanqiang.hmdrawio.drawio`（归属 `general.xml`，关联 `.drawio` / `.mxfile`），在 `module.json5` 使用标准 UTD（`com.hanqiang.hmdrawio.drawio`、`general.xml`、`general.svg-image`）声明 `FileOpen`。
+- **外部打开修复**:冷启动通过 `?extopen=1` 跳过异步 `checkDrafts()` 防止孤儿草稿顶替外部文件（避免打开变成 `未命名绘图.drawio` + 未保存状态）；在 `setupFilePort`/`onPageEnd` 主动消费外部 URI 并绑定原生 `fileHandle` 支持直接 `Ctrl+S` 原地保存；只读目录无写权限时自动降级弹出“另存为”。
+- **其他优化**:去除 `open` 分支重复读盘与 Base64 编码、去除菜单栏高度测量 4 秒硬等待、隐藏离线不可用的 `exportUrl`/`publishLink` 菜单、页面销毁释放未关闭 fd。
+
 ---
 
 **技术细节**:若你是开发者,想了解每一项修改在代码里改了什么、以及如何随 draw.io 版本升级重新应用,请见 [DRAWIO_CUSTOMIZATION_GUIDE.md](DRAWIO_CUSTOMIZATION_GUIDE.md)。

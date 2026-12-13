@@ -1,0 +1,12 @@
+{
+  "UniformDataTypeDeclarations": [
+    {
+      "TypeId": "com.hanqiang.hmdrawio.drawio",
+      "BelongingToTypes": ["general.xml"],
+      "FilenameExtensions": [".drawio", ".mxfile"],
+      "MIMETypes": ["application/vnd.jgraph.mxfile"],
+      "Description": "draw.io diagram file",
+      "ReferenceURL": ""
+    }
+  ]
+}

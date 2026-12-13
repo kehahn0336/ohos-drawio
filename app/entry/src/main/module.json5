@@ -62,6 +62,9 @@
           ],
           "when": "inuse"
         }
+      },
+      {
+        "name": "ohos.permission.PRINT"
       }
     ],
     "abilities": [
@@ -69,7 +72,7 @@
         "name": "EntryAbility",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:EntryAbility_desc",
-        "icon": "$media:icon",
+        "icon": "$media:layered_image",
         "label": "$string:EntryAbility_label",
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
@@ -92,22 +95,17 @@
             "uris": [
               {
                 "scheme": "file",
-                "type": "application/vnd.jgraph.mxfile",
+                "type": "com.hanqiang.hmdrawio.drawio",
                 "linkFeature": "FileOpen"
               },
               {
                 "scheme": "file",
-                "type": "application/xml",
+                "type": "general.xml",
                 "linkFeature": "FileOpen"
               },
               {
                 "scheme": "file",
-                "type": "text/xml",
-                "linkFeature": "FileOpen"
-              },
-              {
-                "scheme": "file",
-                "type": "image/svg+xml",
+                "type": "general.svg-image",
                 "linkFeature": "FileOpen"
               }
             ]

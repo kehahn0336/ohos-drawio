@@ -127,6 +127,7 @@
 | 2 | 保存/Save As 走原生 | `App.prototype.saveFile` | 保存流程变化 |
 | 3 | 关闭自动保存 | `Editor.prototype.autosave = false` | — |
 | 4 | 导出走原生保存 | `EditorUi.prototype.doSaveLocalFile` | 导出参数变化 |
+| 4b | 离线矢量 PDF 导出（单/多页/内嵌副本） | `EditorUi.prototype.downloadFile('pdf')` + `ExportDialog.exportFile` | 导出参数/多页 API 变化 |
 | 5 | 隐藏云协作按钮 | CSS `.geButtonContainer{display:none}` | — |
 | 6 | 帮助菜单精简 + 快捷键弹窗 | `Menus.prototype.put`('help') | 帮助菜单结构 |
 | 7 | 设备模式 | `App.getStoredMode` → MODE_DEVICE | 模式枚举 |
@@ -135,8 +136,8 @@
 | 10 | 草稿自动保存(2s 防抖) | `App.prototype.init` + `file.saveDraft()` | 草稿机制 |
 | 11 | 强制在线 | `navigator.onLine`、`EditorUi.prototype.isOffline` | — |
 | 12 | 左上角图标替换 | `fixIcon()` 处理 `.geAppIcon` + `.geSmallAppIcon` | atlas 图标 |
-| 13 | 隐藏 同步/重命名/副本/共享 | `Menus.prototype.hiddenMenuItems` | 菜单 key |
-| 14 | 打开最近(本地文件) | `EditorUi.prototype.fileLoaded` + `App.prototype.loadFile` | 最近列表机制 |
+| 13 | 隐藏 同步/重命名/副本/共享/在线URL + 打印重定向 PDF | `Menus.prototype.hiddenMenuItems` + `print` action | 菜单 key |
+| 14 | 打开最近 & 外部文件打开（含 `?extopen=1` 禁草稿竞态 + 只读另存降级） | `EditorUi.prototype.fileLoaded` + `App.prototype.loadFile` + `checkDrafts` + `LocalFile.prototype.saveFile` | 最近列表/外部打开机制 |
 | 15 | 最近列表显示绝对路径 | `Menus.prototype.put`('openRecent') | — |
 | 16 | 移除右下 GitHub logo | CSS 规则 `a[href=github]{display:none}` | — |
 | 17 | 简易主题:状态栏完整显示 + 隐藏共享 | CSS `.geSimple:not(.geSketch) .geStatus{...}` | 注意别漏到草图 |
